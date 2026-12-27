@@ -163,3 +163,40 @@ export interface ChatMessageRecord {
   text: string;
   createdAt: string;
 }
+
+export interface HeadToHeadEncounter {
+  id: number;
+  slug: string;
+  dateLabel: string;
+  series: string;
+  venue: string;
+  teamA: string;
+  teamB: string;
+  teamAScore: string;
+  teamAOvers: string;
+  teamARuns: number;
+  teamBScore: string;
+  teamBOvers: string;
+  teamBRuns: number;
+  winner: 'teamA' | 'teamB' | 'tie';
+  resultText: string;
+  playerOfMatch: string;
+  potmStat: string;
+  isLiveArchive: boolean;
+  playedAt: string;
+}
+
+export interface LivePollOption {
+  id: string;
+  label: string;
+  votes: number;
+}
+
+export interface LivePollRecord {
+  id: string;
+  question: string;
+  subtitle: string;
+  options: LivePollOption[];
+  totalVotes: number;
+  updatedAt: string;
+}

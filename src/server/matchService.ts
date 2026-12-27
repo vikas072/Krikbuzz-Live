@@ -3,6 +3,7 @@ import { db } from '../db/index.ts';
 import {
   balls,
   chatMessages,
+  headToHeadMatches,
   innings,
   leaderboardScores,
   matches,
@@ -755,6 +756,76 @@ export async function simulateNextBall(
               .where(eq(matches.id, matchId));
           }
         } else {
+          // Archive the completed live match result into PostgreSQL head-to-head history
+          const firstInn = activeInningsRows.find((i) => i.number === 1);
+          const secondInn = activeInningsRows.find((i) => i.number === 2);
+          if (firstInn && secondInn && (firstInn.legalBalls > 0 || secondInn.legalBalls > 0)) {
+            const teamAInn = firstInn.battingTeam === matchRow.teamA ? firstInn : secondInn;
+            const teamBInn = firstInn.battingTeam === matchRow.teamB ? firstInn : secondInn;
+            const winner: 'teamA' | 'teamB' | 'tie' =
+              teamAInn.runs > teamBInn.runs
+                ? 'teamA'
+                : teamBInn.runs > teamAInn.runs
+                  ? 'teamB'
+                  : 'tie';
+
+            let resultText = 'Match tied';
+            if (winner === 'teamA') {
+              resultText =
+                teamAInn.number === 1
+                  ? `${matchRow.teamA} won by ${teamAInn.runs - teamBInn.runs} runs`
+                  : `${matchRow.teamA} won by ${Math.max(1, 10 - teamAInn.wickets)} wickets`;
+            } else if (winner === 'teamB') {
+              resultText =
+                teamBInn.number === 1
+                  ? `${matchRow.teamB} won by ${teamBInn.runs - teamAInn.runs} runs`
+                  : `${matchRow.teamB} won by ${Math.max(1, 10 - teamBInn.wickets)} wickets`;
+            }
+
+            const rankedPotm = [...allPlayers]
+              .map((p) => {
+                const pts = p.runs + p.fours + p.sixes * 2 + p.wicketsTaken * 25;
+                const stat =
+                  p.wicketsTaken >= 2 && p.wicketsTaken * 25 >= p.runs
+                    ? `${p.wicketsTaken}/${p.runsConceded} (${formatOvers(p.ballsBowled)})`
+                    : `${p.runs} (${p.ballsFaced})`;
+                return { name: p.name, pts, stat };
+              })
+              .sort((a, b) => b.pts - a.pts)[0];
+
+            const now = new Date();
+            const dateLabel = now.toLocaleDateString('en-GB', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+            });
+
+            await tx
+              .insert(headToHeadMatches)
+              .values({
+                matchId,
+                slug: `${matchId}-live-${matchRow.lastSeq}-${now.getTime()}`,
+                dateLabel,
+                series: 'Live Match Archive',
+                venue: matchRow.venue,
+                teamA: matchRow.teamA,
+                teamB: matchRow.teamB,
+                teamAScore: `${teamAInn.runs}/${teamAInn.wickets}`,
+                teamAOvers: formatOvers(teamAInn.legalBalls),
+                teamARuns: teamAInn.runs,
+                teamBScore: `${teamBInn.runs}/${teamBInn.wickets}`,
+                teamBOvers: formatOvers(teamBInn.legalBalls),
+                teamBRuns: teamBInn.runs,
+                winner,
+                resultText,
+                playerOfMatch: rankedPotm?.name ?? allPlayers[0]?.name ?? 'Top Performer',
+                potmStat: rankedPotm?.stat ?? '—',
+                isLiveArchive: true,
+                playedAt: now,
+              })
+              .onConflictDoNothing();
+          }
+
           // Loop demo match seamlessly for always-live broadcast while preserving monotonic lastSeq
           await tx
             .update(players)
@@ -1234,6 +1305,185 @@ export async function simulateNextBall(
 
     return serialized;
   });
+}
+
+/**
+ * Ensure historical bilateral head-to-head series rows exist in PostgreSQL (idempotent).
+ */
+async function ensureHeadToHeadSeed(matchId: string, teamA: string, teamB: string) {
+  const existing = await db
+    .select({ id: headToHeadMatches.id })
+    .from(headToHeadMatches)
+    .where(eq(headToHeadMatches.matchId, matchId))
+    .limit(1);
+
+  if (existing.length > 0) return;
+
+  const rosterRows = await db
+    .select({ team: players.team, name: players.name, orderIdx: players.orderIdx })
+    .from(players)
+    .where(eq(players.matchId, matchId))
+    .orderBy(asc(players.orderIdx));
+
+  const teamAPlayers = rosterRows.filter((p) => p.team === teamA).map((p) => p.name);
+  const teamBPlayers = rosterRows.filter((p) => p.team === teamB).map((p) => p.name);
+  const pickA = (idx: number, fallback: string) => teamAPlayers[idx] ?? teamAPlayers[0] ?? fallback;
+  const pickB = (idx: number, fallback: string) => teamBPlayers[idx] ?? teamBPlayers[0] ?? fallback;
+
+  const seedRows = [
+    {
+      matchId,
+      slug: `${matchId}-seed-1`,
+      dateLabel: '18 Nov 2026',
+      series: 'Bilateral T20 Series · Match 3',
+      venue: 'M. Chinnaswamy Stadium, Bengaluru',
+      teamA,
+      teamB,
+      teamAScore: '198/5',
+      teamAOvers: '20.0',
+      teamARuns: 198,
+      teamBScore: '184/7',
+      teamBOvers: '20.0',
+      teamBRuns: 184,
+      winner: 'teamA',
+      resultText: `${teamA} won by 14 runs`,
+      playerOfMatch: pickA(3, 'S. Yadav'),
+      potmStat: '68 (34)',
+      isLiveArchive: false,
+      playedAt: new Date('2026-11-18T19:00:00Z'),
+    },
+    {
+      matchId,
+      slug: `${matchId}-seed-2`,
+      dateLabel: '15 Nov 2026',
+      series: 'Bilateral T20 Series · Match 2',
+      venue: 'Melbourne Cricket Ground, Melbourne',
+      teamA,
+      teamB,
+      teamAScore: '176/8',
+      teamAOvers: '20.0',
+      teamARuns: 176,
+      teamBScore: '179/4',
+      teamBOvers: '19.1',
+      teamBRuns: 179,
+      winner: 'teamB',
+      resultText: `${teamB} won by 6 wickets`,
+      playerOfMatch: pickB(1, 'T. Head'),
+      potmStat: '74* (45)',
+      isLiveArchive: false,
+      playedAt: new Date('2026-11-15T19:00:00Z'),
+    },
+    {
+      matchId,
+      slug: `${matchId}-seed-3`,
+      dateLabel: '12 Nov 2026',
+      series: 'Bilateral T20 Series · Match 1',
+      venue: 'Wankhede Stadium, Mumbai',
+      teamA,
+      teamB,
+      teamAScore: '211/4',
+      teamAOvers: '20.0',
+      teamARuns: 211,
+      teamBScore: '192/8',
+      teamBOvers: '20.0',
+      teamBRuns: 192,
+      winner: 'teamA',
+      resultText: `${teamA} won by 19 runs`,
+      playerOfMatch: pickA(2, 'V. Kohli'),
+      potmStat: '81 (47)',
+      isLiveArchive: false,
+      playedAt: new Date('2026-11-12T19:00:00Z'),
+    },
+    {
+      matchId,
+      slug: `${matchId}-seed-4`,
+      dateLabel: '04 Oct 2026',
+      series: 'Champions Trophy Warm-Up',
+      venue: 'Sydney Cricket Ground, Sydney',
+      teamA,
+      teamB,
+      teamAScore: '169/9',
+      teamAOvers: '20.0',
+      teamARuns: 169,
+      teamBScore: '171/5',
+      teamBOvers: '18.4',
+      teamBRuns: 171,
+      winner: 'teamB',
+      resultText: `${teamB} won by 5 wickets`,
+      playerOfMatch: pickB(6, 'M. Starc'),
+      potmStat: '3/26 (4.0)',
+      isLiveArchive: false,
+      playedAt: new Date('2026-10-04T19:00:00Z'),
+    },
+    {
+      matchId,
+      slug: `${matchId}-seed-5`,
+      dateLabel: '22 Sep 2026',
+      series: 'Tri-Nation Final',
+      venue: 'Narendra Modi Stadium, Ahmedabad',
+      teamA,
+      teamB,
+      teamAScore: '186/6',
+      teamAOvers: '19.3',
+      teamARuns: 186,
+      teamBScore: '182/7',
+      teamBOvers: '20.0',
+      teamBRuns: 182,
+      winner: 'teamA',
+      resultText: `${teamA} won by 4 wickets`,
+      playerOfMatch: pickA(6, 'J. Bumrah'),
+      potmStat: '3/29 (4.0)',
+      isLiveArchive: false,
+      playedAt: new Date('2026-09-22T19:00:00Z'),
+    },
+  ];
+
+  await db.insert(headToHeadMatches).values(seedRows).onConflictDoNothing();
+}
+
+export async function getHeadToHeadHistory(matchId: string) {
+  if (matchId === DEMO_MATCH_ID) {
+    await ensureDemoMatch();
+  }
+
+  const [matchRow] = await db
+    .select({ id: matches.id, teamA: matches.teamA, teamB: matches.teamB })
+    .from(matches)
+    .where(eq(matches.id, matchId))
+    .limit(1);
+
+  if (!matchRow) return null;
+
+  await ensureHeadToHeadSeed(matchRow.id, matchRow.teamA, matchRow.teamB);
+
+  const rows = await db
+    .select()
+    .from(headToHeadMatches)
+    .where(eq(headToHeadMatches.matchId, matchRow.id))
+    .orderBy(desc(headToHeadMatches.playedAt))
+    .limit(15);
+
+  return rows.map((row) => ({
+    id: row.id,
+    slug: row.slug,
+    dateLabel: row.dateLabel,
+    series: row.series,
+    venue: row.venue,
+    teamA: row.teamA,
+    teamB: row.teamB,
+    teamAScore: row.teamAScore,
+    teamAOvers: row.teamAOvers,
+    teamARuns: row.teamARuns,
+    teamBScore: row.teamBScore,
+    teamBOvers: row.teamBOvers,
+    teamBRuns: row.teamBRuns,
+    winner: row.winner as 'teamA' | 'teamB' | 'tie',
+    resultText: row.resultText,
+    playerOfMatch: row.playerOfMatch,
+    potmStat: row.potmStat,
+    isLiveArchive: row.isLiveArchive,
+    playedAt: row.playedAt.toISOString(),
+  }));
 }
 
 /**

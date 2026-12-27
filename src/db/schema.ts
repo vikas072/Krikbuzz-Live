@@ -209,6 +209,37 @@ export const chatMessages = pgTable(
   ],
 );
 
+export const headToHeadMatches = pgTable(
+  'head_to_head_matches',
+  {
+    id: serial('id').primaryKey(),
+    matchId: text('match_id')
+      .notNull()
+      .references(() => matches.id, { onDelete: 'cascade' }),
+    slug: text('slug').notNull().unique(),
+    dateLabel: text('date_label').notNull(),
+    series: text('series').notNull(),
+    venue: text('venue').notNull(),
+    teamA: text('team_a').notNull(),
+    teamB: text('team_b').notNull(),
+    teamAScore: text('team_a_score').notNull(),
+    teamAOvers: text('team_a_overs').notNull(),
+    teamARuns: integer('team_a_runs').notNull(),
+    teamBScore: text('team_b_score').notNull(),
+    teamBOvers: text('team_b_overs').notNull(),
+    teamBRuns: integer('team_b_runs').notNull(),
+    winner: text('winner').notNull(), // 'teamA' | 'teamB' | 'tie'
+    resultText: text('result_text').notNull(),
+    playerOfMatch: text('player_of_match').notNull(),
+    potmStat: text('potm_stat').notNull(),
+    isLiveArchive: boolean('is_live_archive').notNull().default(false),
+    playedAt: timestamp('played_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('h2h_match_played_idx').on(table.matchId, table.playedAt),
+  ],
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   predictions: many(predictions),
   leaderboardScores: many(leaderboardScores),
@@ -222,4 +253,5 @@ export const matchesRelations = relations(matches, ({ many }) => ({
   predictions: many(predictions),
   leaderboardScores: many(leaderboardScores),
   chatMessages: many(chatMessages),
+  headToHeadMatches: many(headToHeadMatches),
 }));

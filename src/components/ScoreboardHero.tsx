@@ -1,4 +1,4 @@
-import { Bell, BellOff, Wifi, WifiOff } from 'lucide-react';
+import { Bell, BellOff, Share2, Wifi, WifiOff } from 'lucide-react';
 import { VenueWeatherWidget } from './VenueWeatherWidget.tsx';
 import type { BallRecord, MatchSnapshot, PlayerStats } from '../types/match.ts';
 import type { ConnectionState } from '../hooks/useMatchLive.ts';
@@ -14,6 +14,7 @@ interface ScoreboardHeroProps {
   wicketAlertsEnabled: boolean;
   onToggleWicketAlerts: () => void;
   onSelectPlayer?: (player: PlayerStats) => void;
+  onNotify?: (message: string, tone?: 'ok' | 'err' | 'wicket') => void;
 }
 
 function getBallLabel(ball: BallRecord): { text: string; tone: string } {
@@ -39,6 +40,7 @@ export function ScoreboardHero({
   wicketAlertsEnabled,
   onToggleWicketAlerts,
   onSelectPlayer,
+  onNotify,
 }: ScoreboardHeroProps) {
   const { match, score, striker, nonStriker, bowler, partnership, lastSixBalls, innings } = snapshot;
 
@@ -106,24 +108,64 @@ export function ScoreboardHero({
             <span className="tabular-nums">{snapshot.viewers} watching</span>
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleWicketAlerts}
-            aria-pressed={wicketAlertsEnabled}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
-          >
-            {wicketAlertsEnabled ? (
-              <>
-                <Bell className="h-3.5 w-3.5 text-lime-400" aria-hidden="true" />
-                Wicket Alerts On
-              </>
-            ) : (
-              <>
-                <BellOff className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
-                Wicket Alerts
-              </>
-            )}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={async () => {
+                const lines = [
+                  `Krikbuzz Live — ${match.title}`,
+                  `${score.battingTeam}: ${score.runs}/${score.wickets} (${score.overs} ov) · CRR ${score.runRate.toFixed(2)}`,
+                  isChasing ? `Target ${score.target} · Need ${runsNeeded} off ${ballsRemaining} balls` : match.tossInfo,
+                  striker ? `Striker: ${striker.name} ${striker.runs} (${striker.ballsFaced})` : '',
+                  bowler ? `Bowler: ${bowler.name} ${bowler.wicketsTaken}/${bowler.runsConceded} (${bowler.oversBowled})` : '',
+                  `Venue: ${match.venue}`,
+                ].filter(Boolean);
+                const text = lines.join('\n');
+                try {
+                  if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(text);
+                  } else {
+                    const ta = document.createElement('textarea');
+                    ta.value = text;
+                    ta.style.position = 'fixed';
+                    ta.style.opacity = '0';
+                    document.body.appendChild(ta);
+                    ta.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(ta);
+                  }
+                  onNotify?.('Scorecard summary copied to clipboard.');
+                } catch {
+                  onNotify?.('Unable to copy scorecard right now.', 'err');
+                }
+              }}
+              aria-label="Share live scorecard"
+              title="Copy live scorecard summary"
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 hover:text-white whitespace-nowrap shrink-0"
+            >
+              <Share2 className="h-3.5 w-3.5 text-sky-300" aria-hidden="true" />
+              <span className="hidden sm:inline">Share</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onToggleWicketAlerts}
+              aria-pressed={wicketAlertsEnabled}
+              className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/10 whitespace-nowrap shrink-0"
+            >
+              {wicketAlertsEnabled ? (
+                <>
+                  <Bell className="h-3.5 w-3.5 text-lime-400" aria-hidden="true" />
+                  Wicket Alerts On
+                </>
+              ) : (
+                <>
+                  <BellOff className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                  Wicket Alerts
+                </>
+              )}
+            </button>
+          </div>
         </div>
 
         {/* Main scoreboard headline */}

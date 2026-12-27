@@ -17,20 +17,27 @@ import { BallFeed } from './components/BallFeed.tsx';
 import { FanChatPanel } from './components/FanChatPanel.tsx';
 import { HeadToHeadHistory } from './components/HeadToHeadHistory.tsx';
 import { LeaderboardPanel } from './components/LeaderboardPanel.tsx';
+import { LiveFanPollPanel } from './components/LiveFanPollPanel.tsx';
+import { MatchHighlightsReel } from './components/MatchHighlightsReel.tsx';
 import { MatchMvpCalculator } from './components/MatchMvpCalculator.tsx';
 import { MatchTimelineSlider } from './components/MatchTimelineSlider.tsx';
 import { PredictionsPanel } from './components/PredictionsPanel.tsx';
 import { PlayerStatsModal } from './components/PlayerStatsModal.tsx';
 import { ScoreboardHero } from './components/ScoreboardHero.tsx';
 import { ScorecardView } from './components/ScorecardView.tsx';
+import { SquadsView } from './components/SquadsView.tsx';
 import { TeamComparisonRadar } from './components/TeamComparisonRadar.tsx';
 import { WinProbabilityChart } from './components/WinProbabilityChart.tsx';
+import { WormManhattanChart } from './components/WormManhattanChart.tsx';
 import { useAuth } from './hooks/useAuth.tsx';
 import { useMatchLive } from './hooks/useMatchLive.ts';
 import { cricketAudio, type CricketSoundEvent } from './lib/cricketAudio.ts';
+import { speechCommentary } from './lib/speechCommentary.ts';
 import type { BallRecord, PlayerStats } from './types/match.ts';
 
 type TabKey = 'live' | 'scorecard' | 'predictions' | 'chat' | 'ask' | 'leaderboard';
+type LiveSubTabKey = 'commentary' | 'analytics' | 'highlights' | 'squads' | 'mvp' | 'h2h';
+type AnalyticsSubTabKey = 'worm' | 'winprob' | 'timeline' | 'radar';
 
 interface ToastState {
   id: number;
@@ -40,6 +47,7 @@ interface ToastState {
 
 const MATCH_ID = 'demo';
 const SOUND_MUTED_KEY = 'krikbuzz_sound_muted';
+const VOICE_COMMENTARY_KEY = 'krikbuzz_voice_commentary';
 const SOUND_EVENTS = new Set<CricketSoundEvent>(['four', 'six', 'wicket', 'wide', 'noball']);
 
 const DESKTOP_NAV: Array<{ key: TabKey; label: string }> = [
@@ -58,9 +66,27 @@ const MOBILE_NAV: Array<{ key: TabKey; label: string; icon: typeof Activity }> =
   { key: 'leaderboard', label: 'Leaders', icon: Trophy },
 ];
 
+const LIVE_SUB_TABS: Array<{ key: LiveSubTabKey; label: string }> = [
+  { key: 'commentary', label: 'Commentary' },
+  { key: 'analytics', label: 'Analytics' },
+  { key: 'highlights', label: 'Highlights' },
+  { key: 'squads', label: 'Squads' },
+  { key: 'mvp', label: 'MVP' },
+  { key: 'h2h', label: 'Head-to-Head' },
+];
+
+const ANALYTICS_SUB_TABS: Array<{ key: AnalyticsSubTabKey; label: string }> = [
+  { key: 'worm', label: 'Worm & Manhattan' },
+  { key: 'winprob', label: 'Win Probability' },
+  { key: 'timeline', label: 'Timeline Scrubber' },
+  { key: 'radar', label: 'Team Radar' },
+];
+
 export default function App() {
   const { user, logout } = useAuth();
   const [activeTab, setActiveTab] = useState<TabKey>('live');
+  const [liveSubTab, setLiveSubTab] = useState<LiveSubTabKey>('commentary');
+  const [analyticsSubTab, setAnalyticsSubTab] = useState<AnalyticsSubTabKey>('worm');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerStats | null>(null);
   const [wicketAlertsEnabled, setWicketAlertsEnabled] = useState(false);
@@ -73,13 +99,29 @@ export default function App() {
       return false;
     }
   });
+  const [voiceEnabled, setVoiceEnabled] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(VOICE_COMMENTARY_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const isMutedRef = useRef(isMuted);
+  const voiceEnabledRef = useRef(voiceEnabled);
+  const voiceSupported = speechCommentary.isSupported();
   const pulseTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     isMutedRef.current = isMuted;
   }, [isMuted]);
+
+  useEffect(() => {
+    voiceEnabledRef.current = voiceEnabled;
+    if (!voiceEnabled) {
+      speechCommentary.stop();
+    }
+  }, [voiceEnabled]);
 
   useEffect(() => {
     const unlockAudio = () => {
@@ -110,17 +152,38 @@ export default function App() {
       setLastPulseBall(null);
     }, 2800);
 
-    if (!isMutedRef.current) {
-      const createdAtMs = Date.parse(ball.createdAt);
-      const isFreshLiveBall = Number.isNaN(createdAtMs) || Date.now() - createdAtMs < 12_000;
-      if (isFreshLiveBall) {
-        const candidate = (ball.isWicket ? 'wicket' : ball.eventType) as CricketSoundEvent;
-        if (SOUND_EVENTS.has(candidate)) {
-          cricketAudio.playForEvent(candidate);
-        }
+    const createdAtMs = Date.parse(ball.createdAt);
+    const isFreshLiveBall = Number.isNaN(createdAtMs) || Date.now() - createdAtMs < 12_000;
+
+    if (isFreshLiveBall && !isMutedRef.current) {
+      const candidate = (ball.isWicket ? 'wicket' : ball.eventType) as CricketSoundEvent;
+      if (SOUND_EVENTS.has(candidate)) {
+        cricketAudio.playForEvent(candidate);
       }
     }
+
+    if (isFreshLiveBall && voiceEnabledRef.current && ball.commentary) {
+      const highImpact = ball.isWicket || ball.eventType === 'six' || ball.eventType === 'four';
+      speechCommentary.speak(ball.commentary, highImpact);
+    }
   }, []);
+
+  const handleToggleVoice = useCallback(() => {
+    const next = !voiceEnabledRef.current;
+    voiceEnabledRef.current = next;
+    setVoiceEnabled(next);
+    try {
+      window.localStorage.setItem(VOICE_COMMENTARY_KEY, String(next));
+    } catch {
+      // Ignore storage quota issues
+    }
+    if (next) {
+      notify('Spoken commentary enabled.');
+    } else {
+      speechCommentary.stop();
+      notify('Spoken commentary turned off.');
+    }
+  }, [notify]);
 
   const handleToggleMute = useCallback(() => {
     const next = !isMutedRef.current;
@@ -152,11 +215,13 @@ export default function App() {
     balls,
     chat,
     leaderboard,
+    polls,
     connectionState,
     loading,
     error,
     replayedCount,
     refreshSnapshot,
+    updatePoll,
   } = useMatchLive({
     matchId: MATCH_ID,
     wicketAlertsEnabled,
@@ -302,7 +367,7 @@ export default function App() {
             <div className={activeTab === 'live' ? 'grid grid-cols-1 gap-5 lg:grid-cols-12' : 'space-y-5'}>
               {activeTab === 'live' && (
                 <>
-                  <div className="space-y-5 lg:col-span-8">
+                  <div className="space-y-4 lg:col-span-8">
                     <ScoreboardHero
                       snapshot={snapshot}
                       connectionState={connectionState}
@@ -310,14 +375,103 @@ export default function App() {
                       wicketAlertsEnabled={wicketAlertsEnabled}
                       onToggleWicketAlerts={() => void handleToggleWicketAlerts()}
                       onSelectPlayer={setSelectedPlayer}
+                      onNotify={notify}
                     />
-                    <WinProbabilityChart snapshot={snapshot} />
-                    <MatchTimelineSlider snapshot={snapshot} />
-                    <TeamComparisonRadar snapshot={snapshot} />
-                    <MatchMvpCalculator snapshot={snapshot} onSelectPlayer={setSelectedPlayer} />
-                    <HeadToHeadHistory snapshot={snapshot} />
-                    <AdminControls matchId={MATCH_ID} onNotify={notify} />
-                    <BallFeed balls={balls} replayedCount={replayedCount} />
+
+                    {/* Compact Live Sub-Tab Bar — keeps Commentary right above the fold */}
+                    <div
+                      role="tablist"
+                      aria-label="Live match sections"
+                      className="flex items-center gap-1.5 overflow-x-auto rounded-xl border border-white/10 bg-[#0F1624] p-1.5"
+                    >
+                      {LIVE_SUB_TABS.map((tab) => {
+                        const active = liveSubTab === tab.key;
+                        return (
+                          <button
+                            key={tab.key}
+                            type="button"
+                            role="tab"
+                            aria-selected={active}
+                            onClick={() => setLiveSubTab(tab.key)}
+                            className={`min-h-[36px] shrink-0 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                              active
+                                ? 'bg-lime-400 text-[#070B14]'
+                                : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                            }`}
+                          >
+                            {tab.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {liveSubTab === 'commentary' && (
+                      <div className="space-y-4">
+                        <AdminControls matchId={MATCH_ID} onNotify={notify} />
+                        <BallFeed
+                          balls={balls}
+                          replayedCount={replayedCount}
+                          voiceEnabled={voiceEnabled}
+                          voiceSupported={voiceSupported}
+                          onToggleVoice={handleToggleVoice}
+                        />
+                      </div>
+                    )}
+
+                    {liveSubTab === 'analytics' && (
+                      <div className="space-y-4">
+                        <div
+                          role="tablist"
+                          aria-label="Analytics charts"
+                          className="flex flex-wrap items-center gap-1.5"
+                        >
+                          {ANALYTICS_SUB_TABS.map((sub) => {
+                            const active = analyticsSubTab === sub.key;
+                            return (
+                              <button
+                                key={sub.key}
+                                type="button"
+                                role="tab"
+                                aria-selected={active}
+                                onClick={() => setAnalyticsSubTab(sub.key)}
+                                className={`min-h-[34px] rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                                  active
+                                    ? 'border-sky-400 bg-sky-400/15 text-sky-200'
+                                    : 'border-white/10 bg-[#0F1624] text-slate-400 hover:text-white'
+                                }`}
+                              >
+                                {sub.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {analyticsSubTab === 'worm' && <WormManhattanChart snapshot={snapshot} />}
+                        {analyticsSubTab === 'winprob' && <WinProbabilityChart snapshot={snapshot} />}
+                        {analyticsSubTab === 'timeline' && <MatchTimelineSlider snapshot={snapshot} />}
+                        {analyticsSubTab === 'radar' && <TeamComparisonRadar snapshot={snapshot} />}
+                      </div>
+                    )}
+
+                    {liveSubTab === 'highlights' && (
+                      <MatchHighlightsReel
+                        snapshot={snapshot}
+                        balls={balls}
+                        onSelectPlayer={setSelectedPlayer}
+                      />
+                    )}
+
+                    {liveSubTab === 'squads' && (
+                      <SquadsView snapshot={snapshot} onSelectPlayer={setSelectedPlayer} />
+                    )}
+
+                    {liveSubTab === 'mvp' && (
+                      <MatchMvpCalculator snapshot={snapshot} onSelectPlayer={setSelectedPlayer} />
+                    )}
+
+                    {liveSubTab === 'h2h' && (
+                      <HeadToHeadHistory matchId={MATCH_ID} snapshot={snapshot} />
+                    )}
                   </div>
 
                   <aside className="space-y-5 lg:col-span-4">
@@ -326,6 +480,12 @@ export default function App() {
                       snapshot={snapshot}
                       onRequireAuth={() => setAuthModalOpen(true)}
                       onNotify={notify}
+                    />
+                    <LiveFanPollPanel
+                      matchId={MATCH_ID}
+                      polls={polls}
+                      onNotify={notify}
+                      onPollUpdate={updatePoll}
                     />
                     <FanChatPanel
                       matchId={MATCH_ID}
@@ -348,6 +508,7 @@ export default function App() {
                     wicketAlertsEnabled={wicketAlertsEnabled}
                     onToggleWicketAlerts={() => void handleToggleWicketAlerts()}
                     onSelectPlayer={setSelectedPlayer}
+                    onNotify={notify}
                   />
                   <ScorecardView snapshot={snapshot} onSelectPlayer={setSelectedPlayer} />
                 </>
@@ -395,6 +556,7 @@ export default function App() {
                     wicketAlertsEnabled={wicketAlertsEnabled}
                     onToggleWicketAlerts={() => void handleToggleWicketAlerts()}
                     onSelectPlayer={setSelectedPlayer}
+                    onNotify={notify}
                   />
                   <AskMatchPanel matchId={MATCH_ID} />
                 </div>

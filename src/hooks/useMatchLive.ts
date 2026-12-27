@@ -3,6 +3,7 @@ import type {
   BallRecord,
   ChatMessageRecord,
   LeaderboardEntry,
+  LivePollRecord,
   MatchSnapshot,
 } from '../types/match.ts';
 
@@ -27,6 +28,7 @@ export function useMatchLive({
   const [balls, setBalls] = useState<BallRecord[]>([]);
   const [chat, setChat] = useState<ChatMessageRecord[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [polls, setPolls] = useState<LivePollRecord[]>([]);
   const [connectionState, setConnectionState] = useState<ConnectionState>('connecting');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -82,10 +84,11 @@ export function useMatchLive({
 
   const fetchInitialData = useCallback(async () => {
     setLoading(true);
-    const [snap, chatRes, lbRes] = await Promise.all([
+    const [snap, chatRes, lbRes, pollsRes] = await Promise.all([
       fetchSnapshot(),
       fetch(`/api/matches/${encodeURIComponent(matchId)}/chat`).catch(() => null),
       fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`).catch(() => null),
+      fetch(`/api/matches/${encodeURIComponent(matchId)}/polls`).catch(() => null),
     ]);
 
     if (snap) {
@@ -104,6 +107,11 @@ export function useMatchLive({
     if (lbRes && lbRes.ok) {
       const lbData = (await lbRes.json()) as { leaderboard?: LeaderboardEntry[] };
       setLeaderboard(lbData.leaderboard ?? []);
+    }
+
+    if (pollsRes && pollsRes.ok) {
+      const pollData = (await pollsRes.json()) as { polls?: LivePollRecord[] };
+      setPolls(pollData.polls ?? []);
     }
 
     setLoading(false);
@@ -156,6 +164,7 @@ export function useMatchLive({
             innings?: number;
             summary?: string;
             highlights?: string[];
+            poll?: LivePollRecord;
             viewers?: number;
           };
 
@@ -234,6 +243,16 @@ export function useMatchLive({
             return;
           }
 
+          if (payload.type === 'poll' && payload.poll) {
+            const updatedPoll = payload.poll;
+            setPolls((prev) => {
+              const exists = prev.some((p) => p.id === updatedPoll.id);
+              if (!exists) return [...prev, updatedPoll];
+              return prev.map((p) => (p.id === updatedPoll.id ? updatedPoll : p));
+            });
+            return;
+          }
+
           if (payload.type === 'summary' && typeof payload.innings === 'number') {
             scheduleSnapshotRefresh();
           }
@@ -280,16 +299,26 @@ export function useMatchLive({
     };
   }, [fetchInitialData, matchId, scheduleSnapshotRefresh]);
 
+  const updatePoll = useCallback((updatedPoll: LivePollRecord) => {
+    setPolls((prev) => {
+      const exists = prev.some((p) => p.id === updatedPoll.id);
+      if (!exists) return [...prev, updatedPoll];
+      return prev.map((p) => (p.id === updatedPoll.id ? updatedPoll : p));
+    });
+  }, []);
+
   return {
     snapshot,
     balls,
     chat,
     leaderboard,
+    polls,
     connectionState,
     loading,
     error,
     replayedCount,
     refreshSnapshot: fetchSnapshot,
     refreshLeaderboard,
+    updatePoll,
   };
 }

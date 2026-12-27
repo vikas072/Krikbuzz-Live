@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createServer as createViteServer } from 'vite';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from './src/db/index.ts';
 import { chatMessages, predictions, users } from './src/db/schema.ts';
@@ -29,6 +29,7 @@ import {
   buildGroundedContext,
   getBallsSince,
   getChatHistory,
+  getHeadToHeadHistory,
   getLeaderboard,
   getMatchSnapshot,
   getReplayEventsSince,
@@ -37,6 +38,7 @@ import {
   startDemoSimulator,
   stopDemoSimulator,
 } from './src/server/matchService.ts';
+import { castPollVote, getMatchPolls } from './src/server/polls.ts';
 import { wsHub } from './src/server/wsHub.ts';
 
 dotenv.config();
@@ -79,13 +81,42 @@ function formatZodError(error: z.ZodError): string {
   return error.issues[0]?.message ?? 'Invalid request payload.';
 }
 
+const pollVoteSchema = z.object({
+  optionId: z.string().trim().min(1, 'Poll option is required.').max(40),
+  voterKey: z.string().trim().max(120).optional(),
+});
+
 async function createApp() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), geolocation=()');
+    next();
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Health check (Required contract)
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ status: 'ok' });
+  });
+
+  // Readiness probe verifying database connectivity for production deploys
+  app.get('/api/ready', async (_req: Request, res: Response) => {
+    try {
+      await db.execute(sql`SELECT 1`);
+      res.json({
+        status: 'ok',
+        db: 'connected',
+        wsClients: wsHub.getConnectedCount(),
+        uptimeSeconds: Math.round(process.uptime()),
+      });
+    } catch (error) {
+      console.error('Readiness check failed:', error);
+      res.status(503).json({ status: 'unavailable', db: 'disconnected' });
+    }
   });
 
   // Admin bootstrap status (safe boolean metadata only)
@@ -394,6 +425,60 @@ async function createApp() {
     }
   });
 
+  // GET /api/matches/:id/history — PostgreSQL-persisted head-to-head encounters
+  app.get('/api/matches/:id/history', async (req: Request, res: Response) => {
+    try {
+      const matchId = String(req.params.id);
+      const encounters = await getHeadToHeadHistory(matchId);
+      if (!encounters) {
+        res.status(404).json({ error: 'Match not found.' });
+        return;
+      }
+      res.json({ encounters });
+    } catch (error) {
+      console.error('Failed to load head-to-head history:', error);
+      res.status(500).json({ error: 'Failed to load match history.' });
+    }
+  });
+
+  // GET /api/matches/:id/polls — live fan polls
+  app.get('/api/matches/:id/polls', async (req: Request, res: Response) => {
+    try {
+      const matchId = String(req.params.id);
+      const snapshot = await getMatchSnapshot(matchId);
+      const polls = getMatchPolls(matchId, snapshot?.match.teamA, snapshot?.match.teamB);
+      res.json({ polls });
+    } catch (error) {
+      console.error('Failed to load polls:', error);
+      res.status(500).json({ error: 'Failed to load polls.' });
+    }
+  });
+
+  // POST /api/matches/:id/polls/:pollId/vote — cast live fan poll vote & broadcast via WS
+  app.post('/api/matches/:id/polls/:pollId/vote', (req: Request, res: Response) => {
+    const matchId = String(req.params.id);
+    const pollId = String(req.params.pollId);
+    const parsed = pollVoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+
+    const voterKey = parsed.data.voterKey?.trim() || `${req.ip ?? 'anon'}`;
+    const result = castPollVote(matchId, pollId, parsed.data.optionId, voterKey);
+    if (!result.ok) {
+      res.status(result.status).json({ error: result.error });
+      return;
+    }
+
+    wsHub.broadcast({
+      type: 'poll',
+      matchId,
+      poll: result.poll,
+    });
+    res.json({ poll: result.poll });
+  });
+
   // GET /api/matches/:id/leaderboard (Required contract)
   app.get('/api/matches/:id/leaderboard', async (req: Request, res: Response) => {
     try {
@@ -646,15 +731,31 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      express.static(distDir, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (
+            filePath.endsWith('sw.js') ||
+            filePath.endsWith('manifest.webmanifest') ||
+            filePath.endsWith('index.html')
+          ) {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control', 'no-cache');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
   const port = Number(process.env['PORT'] ?? 3000);
   httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`Krikbuzz Live server running on http://0.0.0.0:${port}`);
+    console.log(`Krikbuzz Live server running on http://0.0.0.0:${port} (${isProd ? 'production' : 'development'})`);
     startDemoSimulator();
   });
 
@@ -665,6 +766,12 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled promise rejection:', reason);
+  });
 }
 
-void createApp();
+void createApp().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

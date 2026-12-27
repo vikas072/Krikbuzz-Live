@@ -53,12 +53,26 @@ export interface SummaryWsEvent {
   highlights: string[];
 }
 
+export interface PollWsEvent {
+  type: 'poll';
+  matchId: string;
+  poll: {
+    id: string;
+    question: string;
+    subtitle: string;
+    options: Array<{ id: string; label: string; votes: number }>;
+    totalVotes: number;
+    updatedAt: string;
+  };
+}
+
 export type WsBroadcastEvent =
   | BallWsEvent
   | CommentaryWsEvent
   | ChatWsEvent
   | LeaderboardWsEvent
-  | SummaryWsEvent;
+  | SummaryWsEvent
+  | PollWsEvent;
 
 interface TrackedClient {
   ws: WebSocket;

@@ -1,9 +1,13 @@
 import { useMemo, useState } from 'react';
+import { AudioLines } from 'lucide-react';
 import type { BallRecord } from '../types/match.ts';
 
 interface BallFeedProps {
   balls: BallRecord[];
   replayedCount: number;
+  voiceEnabled?: boolean;
+  voiceSupported?: boolean;
+  onToggleVoice?: () => void;
 }
 
 type FeedFilter = 'all' | 'boundaries' | 'wickets' | 'milestones';
@@ -79,7 +83,13 @@ const FILTER_OPTIONS: Array<{
   { key: 'milestones', label: 'Milestones', activeClass: 'border-amber-400 bg-amber-400/15 text-amber-200' },
 ];
 
-export function BallFeed({ balls, replayedCount }: BallFeedProps) {
+export function BallFeed({
+  balls,
+  replayedCount,
+  voiceEnabled = false,
+  voiceSupported = false,
+  onToggleVoice,
+}: BallFeedProps) {
   const [activeFilter, setActiveFilter] = useState<FeedFilter>('all');
 
   const milestoneMap = useMemo(() => computeMilestones(balls), [balls]);
@@ -126,11 +136,29 @@ export function BallFeed({ balls, replayedCount }: BallFeedProps) {
             Instant sequenced feed · Filter the latest {balls.length} deliveries
           </p>
         </div>
-        {replayedCount > 0 && (
-          <span className="font-mono text-xs text-sky-300 tabular-nums">
-            {replayedCount} replayed
-          </span>
-        )}
+        <div className="flex items-center gap-2">
+          {voiceSupported && onToggleVoice && (
+            <button
+              type="button"
+              onClick={onToggleVoice}
+              aria-pressed={voiceEnabled}
+              title={voiceEnabled ? 'Stop spoken commentary' : 'Listen to spoken commentary'}
+              className={`inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                voiceEnabled
+                  ? 'border-sky-400/50 bg-sky-400/15 text-sky-200'
+                  : 'border-white/10 bg-[#070B14] text-slate-400 hover:border-white/20 hover:text-white'
+              }`}
+            >
+              <AudioLines className="h-3.5 w-3.5" aria-hidden="true" />
+              {voiceEnabled ? 'Voice On' : 'Voice'}
+            </button>
+          )}
+          {replayedCount > 0 && (
+            <span className="font-mono text-xs text-sky-300 tabular-nums">
+              {replayedCount} replayed
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Filter Bar */}

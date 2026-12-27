@@ -1,4 +1,4 @@
-const CACHE_NAME = 'krikbuzz-live-v1';
+const CACHE_NAME = 'krikbuzz-live-v2';
 const STATIC_ASSETS = ['/', '/manifest.webmanifest'];
 
 self.addEventListener('install', (event) => {
@@ -21,12 +21,20 @@ self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.pathname.startsWith('/api/matches/demo') && !url.pathname.includes('/chat')) {
+  if (
+    url.pathname.startsWith('/api/matches/demo') &&
+    !url.pathname.includes('/chat') &&
+    !url.pathname.includes('/polls') &&
+    !url.pathname.includes('/ready') &&
+    !url.pathname.includes('/health')
+  ) {
     event.respondWith(
       fetch(request)
         .then((res) => {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+          if (res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone)).catch(() => undefined);
+          }
           return res;
         })
         .catch(() => caches.match(request)),
