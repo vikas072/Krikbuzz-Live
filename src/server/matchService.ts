@@ -1,5 +1,5 @@
 import { and, asc, desc, eq, gt, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { db, isTransientPgError } from '../db/index.ts';
 import {
   balls,
   chatMessages,
@@ -61,9 +61,68 @@ const AUS_SQUAD = [
   { name: 'J. Hazlewood', shortRole: 'BOWL' },
 ];
 
+const MUMBAI_SQUAD = [
+  { name: 'R. Sharma', shortRole: 'BAT' },
+  { name: 'I. Kishan', shortRole: 'WK' },
+  { name: 'S. Yadav', shortRole: 'BAT' },
+  { name: 'T. Varma', shortRole: 'BAT' },
+  { name: 'H. Pandya', shortRole: 'ALL' },
+  { name: 'T. David', shortRole: 'BAT' },
+  { name: 'R. Shepherd', shortRole: 'ALL' },
+  { name: 'P. Chawla', shortRole: 'BOWL' },
+  { name: 'J. Bumrah', shortRole: 'BOWL' },
+  { name: 'G. Coetzee', shortRole: 'BOWL' },
+  { name: 'A. Madhwal', shortRole: 'BOWL' },
+];
+
+const CHENNAI_SQUAD = [
+  { name: 'R. Gaikwad', shortRole: 'BAT' },
+  { name: 'D. Conway', shortRole: 'BAT' },
+  { name: 'A. Rahane', shortRole: 'BAT' },
+  { name: 'S. Dube', shortRole: 'ALL' },
+  { name: 'R. Jadeja', shortRole: 'ALL' },
+  { name: 'M. Dhoni', shortRole: 'WK' },
+  { name: 'D. Mitchell', shortRole: 'ALL' },
+  { name: 'S. Thakur', shortRole: 'BOWL' },
+  { name: 'D. Chahar', shortRole: 'BOWL' },
+  { name: 'M. Pathirana', shortRole: 'BOWL' },
+  { name: 'M. Theekshana', shortRole: 'BOWL' },
+];
+
+const ENGLAND_SQUAD = [
+  { name: 'P. Salt', shortRole: 'WK' },
+  { name: 'J. Buttler', shortRole: 'BAT' },
+  { name: 'W. Jacks', shortRole: 'ALL' },
+  { name: 'H. Brook', shortRole: 'BAT' },
+  { name: 'L. Livingstone', shortRole: 'ALL' },
+  { name: 'S. Curran', shortRole: 'ALL' },
+  { name: 'M. Ali', shortRole: 'ALL' },
+  { name: 'C. Jordan', shortRole: 'BOWL' },
+  { name: 'A. Rashid', shortRole: 'BOWL' },
+  { name: 'J. Archer', shortRole: 'BOWL' },
+  { name: 'M. Wood', shortRole: 'BOWL' },
+];
+
+const SA_SQUAD = [
+  { name: 'Q. de Kock', shortRole: 'WK' },
+  { name: 'R. Hendricks', shortRole: 'BAT' },
+  { name: 'A. Markram', shortRole: 'ALL' },
+  { name: 'H. Klaasen', shortRole: 'WK' },
+  { name: 'D. Miller', shortRole: 'BAT' },
+  { name: 'T. Stubbs', shortRole: 'BAT' },
+  { name: 'M. Jansen', shortRole: 'ALL' },
+  { name: 'K. Maharaj', shortRole: 'BOWL' },
+  { name: 'K. Rabada', shortRole: 'BOWL' },
+  { name: 'A. Nortje', shortRole: 'BOWL' },
+  { name: 'T. Shamsi', shortRole: 'BOWL' },
+];
+
 const inFlightByMatch = new Map<string, Promise<unknown>>();
 let simulatorTimer: NodeJS.Timeout | null = null;
 let simulatorBooted = false;
+let simulatorRunning = true;
+let simulatorIntervalMs = SIMULATOR_INTERVAL_MS;
+let extraFixturesSeeded = false;
 
 function runWithMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
   const previous = inFlightByMatch.get(matchId) ?? Promise.resolve();
@@ -181,8 +240,156 @@ export async function ensureDemoMatch(): Promise<void> {
     .onConflictDoNothing();
 }
 
+async function seedFixture(cfg: {
+  id: string;
+  title: string;
+  venue: string;
+  teamA: string;
+  teamAShort: string;
+  teamB: string;
+  teamBShort: string;
+  squadA: Array<{ name: string; shortRole: string }>;
+  squadB: Array<{ name: string; shortRole: string }>;
+  status: 'live' | 'upcoming';
+  tossInfo: string;
+}) {
+  const existing = await db.select().from(matches).where(eq(matches.id, cfg.id)).limit(1);
+  if (existing[0]) {
+    const existingInnings = await db.select().from(innings).where(eq(innings.matchId, cfg.id));
+    if (existingInnings.length >= 2) return false;
+  }
+
+  await db
+    .insert(matches)
+    .values({
+      id: cfg.id,
+      title: cfg.title,
+      venue: cfg.venue,
+      format: 'T20',
+      maxOvers: 20,
+      teamA: cfg.teamA,
+      teamAShort: cfg.teamAShort,
+      teamB: cfg.teamB,
+      teamBShort: cfg.teamBShort,
+      status: cfg.status,
+      currentInnings: 1,
+      lastSeq: 0,
+      tossInfo: cfg.tossInfo,
+    })
+    .onConflictDoNothing();
+
+  for (let i = 0; i < cfg.squadA.length; i++) {
+    await db
+      .insert(players)
+      .values({
+        matchId: cfg.id,
+        team: cfg.teamA,
+        name: cfg.squadA[i].name,
+        shortRole: cfg.squadA[i].shortRole,
+        orderIdx: i,
+      })
+      .onConflictDoNothing();
+  }
+  for (let i = 0; i < cfg.squadB.length; i++) {
+    await db
+      .insert(players)
+      .values({
+        matchId: cfg.id,
+        team: cfg.teamB,
+        name: cfg.squadB[i].name,
+        shortRole: cfg.squadB[i].shortRole,
+        orderIdx: i,
+      })
+      .onConflictDoNothing();
+  }
+
+  const allPlayers = await db
+    .select()
+    .from(players)
+    .where(eq(players.matchId, cfg.id))
+    .orderBy(asc(players.orderIdx));
+  const teamAPlayers = allPlayers.filter((p) => p.team === cfg.teamA);
+  const teamBPlayers = allPlayers.filter((p) => p.team === cfg.teamB);
+  const bowlersB = teamBPlayers.filter((p) => p.shortRole === 'BOWL' || p.shortRole === 'ALL');
+  const bowlersA = teamAPlayers.filter((p) => p.shortRole === 'BOWL' || p.shortRole === 'ALL');
+
+  await db
+    .insert(innings)
+    .values({
+      matchId: cfg.id,
+      number: 1,
+      battingTeam: cfg.teamA,
+      bowlingTeam: cfg.teamB,
+      strikerId: teamAPlayers[0]?.id ?? null,
+      nonStrikerId: teamAPlayers[1]?.id ?? null,
+      bowlerId: bowlersB[bowlersB.length - 1]?.id ?? teamBPlayers[8]?.id ?? null,
+      status: 'in_progress',
+    })
+    .onConflictDoNothing();
+
+  await db
+    .insert(innings)
+    .values({
+      matchId: cfg.id,
+      number: 2,
+      battingTeam: cfg.teamB,
+      bowlingTeam: cfg.teamA,
+      strikerId: teamBPlayers[0]?.id ?? null,
+      nonStrikerId: teamBPlayers[1]?.id ?? null,
+      bowlerId: bowlersA[bowlersA.length - 1]?.id ?? teamAPlayers[8]?.id ?? null,
+      status: 'pending',
+    })
+    .onConflictDoNothing();
+
+  return true;
+}
+
+export async function ensureSeededFixtures(): Promise<void> {
+  if (extraFixturesSeeded) return;
+  extraFixturesSeeded = true;
+  try {
+    const derbyCreated = await seedFixture({
+      id: 'mumbai-derby',
+      title: 'Mumbai Mavericks vs Chennai Kings — T20 Derby',
+      venue: 'M. Chinnaswamy Stadium, Bengaluru',
+      teamA: 'Mumbai Mavericks',
+      teamAShort: 'MUM',
+      teamB: 'Chennai Kings',
+      teamBShort: 'CHE',
+      squadA: MUMBAI_SQUAD,
+      squadB: CHENNAI_SQUAD,
+      status: 'live',
+      tossInfo: 'Chennai Kings won the toss and elected to bowl first',
+    });
+    if (derbyCreated) {
+      // Seed 14 live deliveries so the second live fixture opens rich immediately
+      for (let i = 0; i < 14; i++) {
+        await simulateNextBall('mumbai-derby');
+      }
+    }
+
+    await seedFixture({
+      id: 'lions-proteas',
+      title: 'England Lions vs South Africa — 2nd T20I',
+      venue: 'Sydney Cricket Ground, Sydney',
+      teamA: 'England Lions',
+      teamAShort: 'ENG',
+      teamB: 'South Africa',
+      teamBShort: 'RSA',
+      squadA: ENGLAND_SQUAD,
+      squadB: SA_SQUAD,
+      status: 'upcoming',
+      tossInfo: 'Starts tonight at 19:30 local · Toss pending',
+    });
+  } catch (err) {
+    extraFixturesSeeded = false;
+    console.warn('Extra fixtures seed skipped:', err instanceof Error ? err.message : err);
+  }
+}
+
 export async function listMatches() {
   await ensureDemoMatch();
+  await ensureSeededFixtures();
   const matchRows = await db.select().from(matches).orderBy(asc(matches.createdAt));
   const inningsRows = await db.select().from(innings).orderBy(asc(innings.number));
 
@@ -1486,21 +1693,33 @@ export async function getHeadToHeadHistory(matchId: string) {
   }));
 }
 
+function scheduleSimulatorTimer(): void {
+  if (simulatorTimer) {
+    clearInterval(simulatorTimer);
+    simulatorTimer = null;
+  }
+  if (!simulatorRunning) return;
+  simulatorTimer = setInterval(() => {
+    void simulateNextBall(DEMO_MATCH_ID).catch((err) => {
+      if (isTransientPgError(err)) {
+        console.warn('Demo simulator tick hit recycled SQL connection; retrying on next tick.');
+        return;
+      }
+      console.error('Demo simulator tick failed:', err instanceof Error ? err.message : err);
+    });
+  }, simulatorIntervalMs);
+}
+
 /**
  * Start the continuous demo match ball simulator (singleton guard prevents duplicates).
- * First tick waits 3 seconds so no eager DB probe runs on server module load.
+ * First tick waits simulatorIntervalMs so no eager DB probe runs on server module load.
  */
 export function startDemoSimulator(): void {
   if (simulatorBooted) return;
   simulatorBooted = true;
-
-  simulatorTimer = setInterval(() => {
-    void simulateNextBall(DEMO_MATCH_ID).catch((err) => {
-      console.error('Demo simulator tick failed:', err instanceof Error ? err.message : err);
-    });
-  }, SIMULATOR_INTERVAL_MS);
-
-  console.log(`Krikbuzz demo simulator started (${SIMULATOR_INTERVAL_MS}ms interval)`);
+  simulatorRunning = true;
+  scheduleSimulatorTimer();
+  console.log(`Krikbuzz demo simulator started (${simulatorIntervalMs}ms interval)`);
 }
 
 export function stopDemoSimulator(): void {
@@ -1508,5 +1727,27 @@ export function stopDemoSimulator(): void {
     clearInterval(simulatorTimer);
     simulatorTimer = null;
   }
+  simulatorRunning = false;
   simulatorBooted = false;
+}
+
+export function getSimulatorStatus() {
+  return {
+    running: simulatorRunning,
+    intervalMs: simulatorIntervalMs,
+    matchId: DEMO_MATCH_ID,
+  };
+}
+
+export function updateSimulatorConfig(opts: { running?: boolean; intervalMs?: number }) {
+  if (typeof opts.intervalMs === 'number' && Number.isFinite(opts.intervalMs)) {
+    simulatorIntervalMs = Math.max(1000, Math.min(10000, Math.round(opts.intervalMs)));
+  }
+  if (typeof opts.running === 'boolean') {
+    simulatorRunning = opts.running;
+  }
+  if (simulatorBooted) {
+    scheduleSimulatorTimer();
+  }
+  return getSimulatorStatus();
 }

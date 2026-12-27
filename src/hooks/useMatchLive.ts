@@ -9,7 +9,7 @@ import type {
 
 export type ConnectionState = 'connecting' | 'live' | 'reconnecting' | 'offline';
 
-const OFFLINE_CACHE_KEY = 'krikbuzz_offline_snapshot';
+const cacheKeyFor = (id: string) => `krikbuzz_offline_snapshot_${id}`;
 
 interface UseMatchLiveOptions {
   matchId: string;
@@ -36,32 +36,37 @@ export function useMatchLive({
 
   const lastSeqRef = useRef<number>(0);
   const seenSeqsRef = useRef<Set<number>>(new Set());
+  const activeMatchRef = useRef<string>(matchId);
   const wicketCallbackRef = useRef(onWicket);
   const pulseCallbackRef = useRef(onBallPulse);
   const wicketAlertsRef = useRef(wicketAlertsEnabled);
   const snapshotRefreshTimer = useRef<number | null>(null);
 
+  activeMatchRef.current = matchId;
   wicketCallbackRef.current = onWicket;
   pulseCallbackRef.current = onBallPulse;
   wicketAlertsRef.current = wicketAlertsEnabled;
 
   const fetchSnapshot = useCallback(async () => {
+    const requestedMatchId = matchId;
     try {
-      const res = await fetch(`/api/matches/${encodeURIComponent(matchId)}`);
+      const res = await fetch(`/api/matches/${encodeURIComponent(requestedMatchId)}`);
       if (!res.ok) throw new Error('Unable to load live match data.');
       const data = (await res.json()) as MatchSnapshot;
+      if (activeMatchRef.current !== requestedMatchId) return null;
       setSnapshot(data);
       setError(null);
       try {
-        localStorage.setItem(OFFLINE_CACHE_KEY, JSON.stringify(data));
+        localStorage.setItem(cacheKeyFor(requestedMatchId), JSON.stringify(data));
       } catch {
         // Ignore storage quota errors
       }
       return data;
     } catch (err) {
-      // Offline PWA fallback: display last cached scorecard snapshot
+      if (activeMatchRef.current !== requestedMatchId) return null;
+      // Offline PWA fallback: display last cached scorecard snapshot for this match
       try {
-        const cached = localStorage.getItem(OFFLINE_CACHE_KEY);
+        const cached = localStorage.getItem(cacheKeyFor(requestedMatchId));
         if (cached) {
           const parsed = JSON.parse(cached) as MatchSnapshot;
           setSnapshot(parsed);
@@ -83,13 +88,16 @@ export function useMatchLive({
   }, [fetchSnapshot]);
 
   const fetchInitialData = useCallback(async () => {
+    const requestedMatchId = matchId;
     setLoading(true);
     const [snap, chatRes, lbRes, pollsRes] = await Promise.all([
       fetchSnapshot(),
-      fetch(`/api/matches/${encodeURIComponent(matchId)}/chat`).catch(() => null),
-      fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`).catch(() => null),
-      fetch(`/api/matches/${encodeURIComponent(matchId)}/polls`).catch(() => null),
+      fetch(`/api/matches/${encodeURIComponent(requestedMatchId)}/chat`).catch(() => null),
+      fetch(`/api/matches/${encodeURIComponent(requestedMatchId)}/leaderboard`).catch(() => null),
+      fetch(`/api/matches/${encodeURIComponent(requestedMatchId)}/polls`).catch(() => null),
     ]);
+
+    if (activeMatchRef.current !== requestedMatchId) return;
 
     if (snap) {
       const initialBalls = snap.recentBalls ?? [];
@@ -101,26 +109,27 @@ export function useMatchLive({
 
     if (chatRes && chatRes.ok) {
       const chatData = (await chatRes.json()) as { messages?: ChatMessageRecord[] };
-      setChat(chatData.messages ?? []);
+      if (activeMatchRef.current === requestedMatchId) setChat(chatData.messages ?? []);
     }
 
     if (lbRes && lbRes.ok) {
       const lbData = (await lbRes.json()) as { leaderboard?: LeaderboardEntry[] };
-      setLeaderboard(lbData.leaderboard ?? []);
+      if (activeMatchRef.current === requestedMatchId) setLeaderboard(lbData.leaderboard ?? []);
     }
 
     if (pollsRes && pollsRes.ok) {
       const pollData = (await pollsRes.json()) as { polls?: LivePollRecord[] };
-      setPolls(pollData.polls ?? []);
+      if (activeMatchRef.current === requestedMatchId) setPolls(pollData.polls ?? []);
     }
 
-    setLoading(false);
+    if (activeMatchRef.current === requestedMatchId) setLoading(false);
   }, [fetchSnapshot, matchId]);
 
   const refreshLeaderboard = useCallback(async () => {
+    const requestedMatchId = matchId;
     try {
-      const res = await fetch(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
-      if (res.ok) {
+      const res = await fetch(`/api/matches/${encodeURIComponent(requestedMatchId)}/leaderboard`);
+      if (res.ok && activeMatchRef.current === requestedMatchId) {
         const data = (await res.json()) as { leaderboard?: LeaderboardEntry[] };
         setLeaderboard(data.leaderboard ?? []);
       }
@@ -134,6 +143,29 @@ export function useMatchLive({
     let ws: WebSocket | null = null;
     let reconnectTimer: number | null = null;
     let attempt = 0;
+
+    // Reset per-match state immediately so switching fixtures never flashes stale data
+    lastSeqRef.current = 0;
+    seenSeqsRef.current = new Set();
+    setBalls([]);
+    setChat([]);
+    setLeaderboard([]);
+    setPolls([]);
+    setReplayedCount(0);
+    setError(null);
+    setSnapshot(null);
+    setLoading(true);
+    try {
+      const cached = localStorage.getItem(cacheKeyFor(matchId));
+      if (cached) {
+        const parsed = JSON.parse(cached) as MatchSnapshot;
+        if (parsed?.match?.id === matchId) {
+          setSnapshot(parsed);
+        }
+      }
+    } catch {
+      // Ignore invalid cache
+    }
 
     const connect = () => {
       if (!active) return;

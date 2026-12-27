@@ -6,7 +6,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { createServer as createViteServer } from 'vite';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from './src/db/index.ts';
+import { closePool, db } from './src/db/index.ts';
 import { chatMessages, predictions, users } from './src/db/schema.ts';
 import {
   createLocalUser,
@@ -33,10 +33,12 @@ import {
   getLeaderboard,
   getMatchSnapshot,
   getReplayEventsSince,
+  getSimulatorStatus,
   listMatches,
   simulateNextBall,
   startDemoSimulator,
   stopDemoSimulator,
+  updateSimulatorConfig,
 } from './src/server/matchService.ts';
 import { castPollVote, getMatchPolls } from './src/server/polls.ts';
 import { wsHub } from './src/server/wsHub.ts';
@@ -84,6 +86,11 @@ function formatZodError(error: z.ZodError): string {
 const pollVoteSchema = z.object({
   optionId: z.string().trim().min(1, 'Poll option is required.').max(40),
   voterKey: z.string().trim().max(120).optional(),
+});
+
+const simulatorConfigSchema = z.object({
+  running: z.boolean().optional(),
+  intervalMs: z.number().int().min(1000).max(10000).optional(),
 });
 
 async function createApp() {
@@ -590,6 +597,22 @@ async function createApp() {
     }
   });
 
+  // GET /api/admin/simulator — ADMIN ONLY simulator status
+  app.get('/api/admin/simulator', requireAuth, requireAdmin, (_req: AuthRequest, res: Response) => {
+    res.json(getSimulatorStatus());
+  });
+
+  // POST /api/admin/simulator — ADMIN ONLY pause/resume & speed slider control
+  app.post('/api/admin/simulator', requireAuth, requireAdmin, (req: AuthRequest, res: Response) => {
+    const parsed = simulatorConfigSchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json({ error: formatZodError(parsed.error) });
+      return;
+    }
+    const status = updateSimulatorConfig(parsed.data);
+    res.json(status);
+  });
+
   // POST /api/matches/:id/simulate — ADMIN ONLY (Required contract)
   app.post(
     '/api/matches/:id/simulate',
@@ -762,7 +785,13 @@ export { ErrorOverlay, createHotContext, injectQuery, removeStyle, updateStyle }
   const shutdown = () => {
     stopDemoSimulator();
     wsHub.close();
-    httpServer.close(() => process.exit(0));
+    httpServer.close(() => {
+      void closePool().finally(() => process.exit(0));
+    });
+    // Force exit safety timer if open keep-alive sockets linger
+    setTimeout(() => {
+      void closePool().finally(() => process.exit(0));
+    }, 5000).unref();
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);

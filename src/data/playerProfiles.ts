@@ -508,3 +508,137 @@ export function getPlayerCareerProfile(
     recentForm,
   };
 }
+
+export interface HeadToHeadMatchup {
+  batterName: string;
+  bowlerName: string;
+  runs: number;
+  balls: number;
+  dismissals: number;
+  fours: number;
+  sixes: number;
+  dotBalls: number;
+  strikeRate: number;
+  average: number | null;
+  dotPct: number;
+  liveBalls: number;
+  liveRuns: number;
+  liveWickets: number;
+  edge: 'batter' | 'bowler' | 'balanced';
+}
+
+interface MatchupPlayerInput {
+  name: string;
+  team: string;
+  shortRole: string;
+}
+
+interface MatchupBallInput {
+  batter: string;
+  bowler: string;
+  runsOffBat: number;
+  isLegal: boolean;
+  isWicket: boolean;
+  wicketKind: string | null;
+}
+
+export function getHeadToHeadMatchup(
+  batter: MatchupPlayerInput,
+  bowler: MatchupPlayerInput,
+  matchBalls: MatchupBallInput[] = [],
+): HeadToHeadMatchup | null {
+  if (batter.name === bowler.name || batter.team === bowler.team) {
+    return null;
+  }
+
+  const bowlerProfile = getPlayerCareerProfile(bowler.name, bowler.team, bowler.shortRole);
+  const batterProfile = getPlayerCareerProfile(batter.name, batter.team, batter.shortRole);
+
+  // Real deliveries faced between these two in the current live match
+  let liveBalls = 0;
+  let liveRuns = 0;
+  let liveWickets = 0;
+  let liveFours = 0;
+  let liveSixes = 0;
+  let liveDots = 0;
+
+  for (const ball of matchBalls) {
+    if (ball.batter === batter.name && ball.bowler === bowler.name) {
+      if (ball.isLegal) liveBalls += 1;
+      liveRuns += ball.runsOffBat;
+      if (ball.runsOffBat === 4) liveFours += 1;
+      if (ball.runsOffBat >= 6) liveSixes += 1;
+      if (ball.isLegal && ball.runsOffBat === 0 && !ball.isWicket) liveDots += 1;
+      if (ball.isWicket && ball.wicketKind !== 'run out') liveWickets += 1;
+    }
+  }
+
+  const canBowl =
+    bowler.shortRole === 'BOWL' ||
+    bowler.shortRole === 'ALL' ||
+    bowlerProfile.wickets >= 3 ||
+    liveBalls > 0;
+
+  if (!canBowl) {
+    return null;
+  }
+
+  // Deterministic historical career baseline scaled to batter SR & bowler economy
+  const seed = hashString(`h2h:${batter.name}->${bowler.name}`);
+  const baseBalls = 14 + (seed % 46); // 14..59 career deliveries
+  const expectedSr =
+    (batterProfile.strikeRate * 0.55) +
+    ((bowlerProfile.economy > 0 ? (bowlerProfile.economy / 6) * 100 : 128) * 0.45);
+  const srJitter = ((seed >> 5) % 34) - 17; // -17..+16
+  const careerSr = Math.max(75, Math.min(205, expectedSr + srJitter));
+  const baseRuns = Math.max(4, Math.round((baseBalls * careerSr) / 100));
+  const baseDismissals =
+    seed % 11 === 0 ? 0 : 1 + ((seed >> 9) % (baseBalls >= 36 ? 4 : 2));
+  const baseSixes = Math.min(Math.floor(baseRuns / 18), (seed >> 3) % 5);
+  const remainingAfterSixes = Math.max(0, baseRuns - baseSixes * 6);
+  const baseFours = Math.min(Math.floor(remainingAfterSixes / 7), (seed >> 6) % 7);
+  const baseDotPct = Math.max(
+    22,
+    Math.min(58, Math.round(48 - (careerSr - 115) * 0.28 + ((seed >> 12) % 9) - 4)),
+  );
+  const baseDots = Math.min(baseBalls, Math.round((baseBalls * baseDotPct) / 100));
+
+  const balls = baseBalls + liveBalls;
+  const runs = baseRuns + liveRuns;
+  const dismissals = baseDismissals + liveWickets;
+  const fours = baseFours + liveFours;
+  const sixes = baseSixes + liveSixes;
+  const dotBalls = Math.min(balls, baseDots + liveDots);
+  const strikeRate = balls > 0 ? Number(((runs / balls) * 100).toFixed(1)) : 0;
+  const average = dismissals > 0 ? Number((runs / dismissals).toFixed(1)) : null;
+  const dotPct = balls > 0 ? Math.round((dotBalls / balls) * 100) : 0;
+
+  let edge: 'batter' | 'bowler' | 'balanced' = 'balanced';
+  if (strikeRate >= 145 && (dismissals === 0 || (average ?? 99) >= 28)) {
+    edge = 'batter';
+  } else if (dismissals >= 2 && (strikeRate < 125 || (average ?? 99) < 18)) {
+    edge = 'bowler';
+  } else if (strikeRate < 105 || dotPct >= 48) {
+    edge = 'bowler';
+  } else if (strikeRate >= 158) {
+    edge = 'batter';
+  }
+
+  return {
+    batterName: batter.name,
+    bowlerName: bowler.name,
+    runs,
+    balls,
+    dismissals,
+    fours,
+    sixes,
+    dotBalls,
+    strikeRate,
+    average,
+    dotPct,
+    liveBalls,
+    liveRuns,
+    liveWickets,
+    edge,
+  };
+}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
+import { GitCompareArrows, X } from 'lucide-react';
 import {
   Bar,
   BarChart,
@@ -21,9 +21,10 @@ const AUS_CREST = '/src/assets/images/team_aus_crest_1797867769584.jpg';
 interface PlayerStatsModalProps {
   player: PlayerStats | null;
   onClose: () => void;
+  onComparePlayer?: (player: PlayerStats) => void;
 }
 
-export function PlayerStatsModal({ player, onClose }: PlayerStatsModalProps) {
+export function PlayerStatsModal({ player, onClose, onComparePlayer }: PlayerStatsModalProps) {
   const [focus, setFocus] = useState<'batting' | 'bowling'>('batting');
 
   useEffect(() => {
@@ -101,14 +102,26 @@ export function PlayerStatsModal({ player, onClose }: PlayerStatsModalProps) {
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close player stats"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/5 hover:text-white"
-          >
-            <X className="h-5 w-5" />
-          </button>
+          <div className="flex shrink-0 items-center gap-2">
+            {onComparePlayer && (
+              <button
+                type="button"
+                onClick={() => onComparePlayer(player)}
+                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-lg border border-lime-400/40 bg-lime-400/12 px-3 py-1.5 text-xs font-semibold text-lime-300 transition-colors hover:bg-lime-400/20 whitespace-nowrap"
+              >
+                <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+                Compare
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close player stats"
+              className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/5 hover:text-white"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         </div>
 
         <div className="space-y-6 p-5">

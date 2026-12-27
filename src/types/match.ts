@@ -200,3 +200,30 @@ export interface LivePollRecord {
   totalVotes: number;
   updatedAt: string;
 }
+
+export interface MatchListItem {
+  id: string;
+  title: string;
+  venue: string;
+  format: string;
+  maxOvers: number;
+  teamA: string;
+  teamAShort: string;
+  teamB: string;
+  teamBShort: string;
+  status: string;
+  currentInnings: number;
+  lastSeq: number;
+  tossInfo: string;
+  score: {
+    innings: number;
+    battingTeam: string;
+    bowlingTeam: string;
+    runs: number;
+    wickets: number;
+    legalBalls: number;
+    overs: string;
+    runRate: number;
+    target: number | null;
+  } | null;
+}

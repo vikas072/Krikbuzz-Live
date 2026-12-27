@@ -20,24 +20,27 @@ import { LeaderboardPanel } from './components/LeaderboardPanel.tsx';
 import { LiveFanPollPanel } from './components/LiveFanPollPanel.tsx';
 import { MatchHighlightsReel } from './components/MatchHighlightsReel.tsx';
 import { MatchMvpCalculator } from './components/MatchMvpCalculator.tsx';
+import { MatchSwitcherStrip } from './components/MatchSwitcherStrip.tsx';
 import { MatchTimelineSlider } from './components/MatchTimelineSlider.tsx';
 import { PredictionsPanel } from './components/PredictionsPanel.tsx';
+import { PlayerComparisonModal } from './components/PlayerComparisonModal.tsx';
 import { PlayerStatsModal } from './components/PlayerStatsModal.tsx';
 import { ScoreboardHero } from './components/ScoreboardHero.tsx';
 import { ScorecardView } from './components/ScorecardView.tsx';
 import { SquadsView } from './components/SquadsView.tsx';
 import { TeamComparisonRadar } from './components/TeamComparisonRadar.tsx';
+import { WagonWheelChart } from './components/WagonWheelChart.tsx';
 import { WinProbabilityChart } from './components/WinProbabilityChart.tsx';
 import { WormManhattanChart } from './components/WormManhattanChart.tsx';
 import { useAuth } from './hooks/useAuth.tsx';
 import { useMatchLive } from './hooks/useMatchLive.ts';
 import { cricketAudio, type CricketSoundEvent } from './lib/cricketAudio.ts';
 import { speechCommentary } from './lib/speechCommentary.ts';
-import type { BallRecord, PlayerStats } from './types/match.ts';
+import type { BallRecord, MatchListItem, PlayerStats } from './types/match.ts';
 
 type TabKey = 'live' | 'scorecard' | 'predictions' | 'chat' | 'ask' | 'leaderboard';
 type LiveSubTabKey = 'commentary' | 'analytics' | 'highlights' | 'squads' | 'mvp' | 'h2h';
-type AnalyticsSubTabKey = 'worm' | 'winprob' | 'timeline' | 'radar';
+type AnalyticsSubTabKey = 'worm' | 'wagon' | 'winprob' | 'timeline' | 'radar';
 
 interface ToastState {
   id: number;
@@ -45,7 +48,7 @@ interface ToastState {
   tone: 'ok' | 'err' | 'wicket';
 }
 
-const MATCH_ID = 'demo';
+const DEFAULT_MATCH_ID = 'demo';
 const SOUND_MUTED_KEY = 'krikbuzz_sound_muted';
 const VOICE_COMMENTARY_KEY = 'krikbuzz_voice_commentary';
 const SOUND_EVENTS = new Set<CricketSoundEvent>(['four', 'six', 'wicket', 'wide', 'noball']);
@@ -77,6 +80,7 @@ const LIVE_SUB_TABS: Array<{ key: LiveSubTabKey; label: string }> = [
 
 const ANALYTICS_SUB_TABS: Array<{ key: AnalyticsSubTabKey; label: string }> = [
   { key: 'worm', label: 'Worm & Manhattan' },
+  { key: 'wagon', label: 'Wagon Wheel' },
   { key: 'winprob', label: 'Win Probability' },
   { key: 'timeline', label: 'Timeline Scrubber' },
   { key: 'radar', label: 'Team Radar' },
@@ -84,11 +88,19 @@ const ANALYTICS_SUB_TABS: Array<{ key: AnalyticsSubTabKey; label: string }> = [
 
 export default function App() {
   const { user, logout } = useAuth();
+  const [activeMatchId, setActiveMatchId] = useState<string>(DEFAULT_MATCH_ID);
+  const [matches, setMatches] = useState<MatchListItem[]>([]);
+  const [matchesLoading, setMatchesLoading] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<TabKey>('live');
   const [liveSubTab, setLiveSubTab] = useState<LiveSubTabKey>('commentary');
   const [analyticsSubTab, setAnalyticsSubTab] = useState<AnalyticsSubTabKey>('worm');
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [selectedPlayer, setSelectedPlayer] = useState<PlayerStats | null>(null);
+  const [compareModal, setCompareModal] = useState<{
+    open: boolean;
+    playerAName: string | null;
+    playerBName: string | null;
+  }>({ open: false, playerAName: null, playerBName: null });
   const [wicketAlertsEnabled, setWicketAlertsEnabled] = useState(false);
   const [lastPulseBall, setLastPulseBall] = useState<BallRecord | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
@@ -210,6 +222,29 @@ export default function App() {
     [notify],
   );
 
+  const fetchMatchList = useCallback(async () => {
+    try {
+      const res = await fetch('/api/matches');
+      if (!res.ok) return;
+      const data = (await res.json()) as { matches?: MatchListItem[] };
+      if (Array.isArray(data.matches)) {
+        setMatches(data.matches);
+      }
+    } catch {
+      // Keep existing fixtures list on transient error
+    } finally {
+      setMatchesLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchMatchList();
+    const timer = window.setInterval(() => {
+      void fetchMatchList();
+    }, 15_000);
+    return () => clearInterval(timer);
+  }, [fetchMatchList]);
+
   const {
     snapshot,
     balls,
@@ -223,11 +258,62 @@ export default function App() {
     refreshSnapshot,
     updatePoll,
   } = useMatchLive({
-    matchId: MATCH_ID,
+    matchId: activeMatchId,
     wicketAlertsEnabled,
     onWicket: handleWicket,
     onBallPulse: handleBallPulse,
   });
+
+  // Mirror live snapshot score directly onto the active card inside the fixture strip
+  useEffect(() => {
+    if (!snapshot) return;
+    setMatches((prev) =>
+      prev.map((m) =>
+        m.id === snapshot.match.id
+          ? {
+              ...m,
+              status: snapshot.match.status,
+              currentInnings: snapshot.match.currentInnings,
+              lastSeq: snapshot.match.lastSeq,
+              score: snapshot.score
+                ? {
+                    innings: snapshot.score.number,
+                    battingTeam: snapshot.score.battingTeam,
+                    bowlingTeam: snapshot.score.bowlingTeam,
+                    runs: snapshot.score.runs,
+                    wickets: snapshot.score.wickets,
+                    legalBalls: snapshot.score.legalBalls,
+                    overs: snapshot.score.overs,
+                    runRate: snapshot.score.runRate,
+                    target: snapshot.score.target,
+                  }
+                : null,
+            }
+          : m,
+      ),
+    );
+  }, [snapshot]);
+
+  const handleSelectMatch = useCallback(
+    (nextMatchId: string) => {
+      if (nextMatchId === activeMatchId) return;
+      setSelectedPlayer(null);
+      setCompareModal({ open: false, playerAName: null, playerBName: null });
+      setLastPulseBall(null);
+      setActiveMatchId(nextMatchId);
+      void fetchMatchList();
+    },
+    [activeMatchId, fetchMatchList],
+  );
+
+  const handleOpenCompare = useCallback((playerA?: PlayerStats) => {
+    setSelectedPlayer(null);
+    setCompareModal({
+      open: true,
+      playerAName: playerA?.name ?? null,
+      playerBName: null,
+    });
+  }, []);
 
   const handleToggleWicketAlerts = async () => {
     if (wicketAlertsEnabled) {
@@ -334,7 +420,14 @@ export default function App() {
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto max-w-[1380px] px-4 pt-5 pb-24 sm:px-6 md:pb-12">
+      <main className="mx-auto max-w-[1380px] px-4 pt-4 pb-24 sm:px-6 md:pb-12">
+        <MatchSwitcherStrip
+          matches={matches}
+          activeMatchId={activeMatchId}
+          onSelectMatch={handleSelectMatch}
+          loading={matchesLoading}
+        />
+
         {loading && !snapshot ? (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12" aria-busy="true">
             <div className="space-y-5 lg:col-span-8">
@@ -407,7 +500,7 @@ export default function App() {
 
                     {liveSubTab === 'commentary' && (
                       <div className="space-y-4">
-                        <AdminControls matchId={MATCH_ID} onNotify={notify} />
+                        <AdminControls matchId={activeMatchId} onNotify={notify} />
                         <BallFeed
                           balls={balls}
                           replayedCount={replayedCount}
@@ -447,6 +540,9 @@ export default function App() {
                         </div>
 
                         {analyticsSubTab === 'worm' && <WormManhattanChart snapshot={snapshot} />}
+                        {analyticsSubTab === 'wagon' && (
+                          <WagonWheelChart balls={balls} snapshot={snapshot} />
+                        )}
                         {analyticsSubTab === 'winprob' && <WinProbabilityChart snapshot={snapshot} />}
                         {analyticsSubTab === 'timeline' && <MatchTimelineSlider snapshot={snapshot} />}
                         {analyticsSubTab === 'radar' && <TeamComparisonRadar snapshot={snapshot} />}
@@ -462,7 +558,11 @@ export default function App() {
                     )}
 
                     {liveSubTab === 'squads' && (
-                      <SquadsView snapshot={snapshot} onSelectPlayer={setSelectedPlayer} />
+                      <SquadsView
+                        snapshot={snapshot}
+                        onSelectPlayer={setSelectedPlayer}
+                        onOpenCompare={() => handleOpenCompare()}
+                      />
                     )}
 
                     {liveSubTab === 'mvp' && (
@@ -470,30 +570,30 @@ export default function App() {
                     )}
 
                     {liveSubTab === 'h2h' && (
-                      <HeadToHeadHistory matchId={MATCH_ID} snapshot={snapshot} />
+                      <HeadToHeadHistory matchId={activeMatchId} snapshot={snapshot} />
                     )}
                   </div>
 
                   <aside className="space-y-5 lg:col-span-4">
                     <PredictionsPanel
-                      matchId={MATCH_ID}
+                      matchId={activeMatchId}
                       snapshot={snapshot}
                       onRequireAuth={() => setAuthModalOpen(true)}
                       onNotify={notify}
                     />
                     <LiveFanPollPanel
-                      matchId={MATCH_ID}
+                      matchId={activeMatchId}
                       polls={polls}
                       onNotify={notify}
                       onPollUpdate={updatePoll}
                     />
                     <FanChatPanel
-                      matchId={MATCH_ID}
+                      matchId={activeMatchId}
                       messages={chat}
                       onRequireAuth={() => setAuthModalOpen(true)}
                       onNotify={notify}
                     />
-                    <AskMatchPanel matchId={MATCH_ID} />
+                    <AskMatchPanel matchId={activeMatchId} />
                     <LeaderboardPanel entries={leaderboard} currentUserId={user?.id} />
                   </aside>
                 </>
@@ -518,7 +618,7 @@ export default function App() {
                 <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                   <div className="space-y-5 lg:col-span-7">
                     <PredictionsPanel
-                      matchId={MATCH_ID}
+                      matchId={activeMatchId}
                       snapshot={snapshot}
                       onRequireAuth={() => setAuthModalOpen(true)}
                       onNotify={notify}
@@ -539,7 +639,7 @@ export default function App() {
               {activeTab === 'chat' && (
                 <div className="mx-auto max-w-2xl">
                   <FanChatPanel
-                    matchId={MATCH_ID}
+                    matchId={activeMatchId}
                     messages={chat}
                     onRequireAuth={() => setAuthModalOpen(true)}
                     onNotify={notify}
@@ -558,7 +658,7 @@ export default function App() {
                     onSelectPlayer={setSelectedPlayer}
                     onNotify={notify}
                   />
-                  <AskMatchPanel matchId={MATCH_ID} />
+                  <AskMatchPanel matchId={activeMatchId} />
                 </div>
               )}
             </div>
@@ -598,7 +698,23 @@ export default function App() {
       />
 
       {/* Player Career Stats Modal */}
-      <PlayerStatsModal player={selectedPlayer} onClose={() => setSelectedPlayer(null)} />
+      <PlayerStatsModal
+        player={selectedPlayer}
+        onClose={() => setSelectedPlayer(null)}
+        onComparePlayer={(p) => handleOpenCompare(p)}
+      />
+
+      {/* Head-to-Head Player Comparison Modal */}
+      {snapshot && (
+        <PlayerComparisonModal
+          open={compareModal.open}
+          snapshot={snapshot}
+          balls={balls}
+          initialPlayerAName={compareModal.playerAName}
+          initialPlayerBName={compareModal.playerBName}
+          onClose={() => setCompareModal({ open: false, playerAName: null, playerBName: null })}
+        />
+      )}
 
       {/* Toast Notification */}
       {toast && (

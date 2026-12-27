@@ -1,11 +1,12 @@
 import { useMemo, useState } from 'react';
-import { ChevronRight, Shield, Users } from 'lucide-react';
+import { ChevronRight, GitCompareArrows, Shield, Users } from 'lucide-react';
 import { getPlayerCareerProfile } from '../data/playerProfiles.ts';
 import type { MatchSnapshot, PlayerStats } from '../types/match.ts';
 
 interface SquadsViewProps {
   snapshot: MatchSnapshot;
   onSelectPlayer?: (player: PlayerStats) => void;
+  onOpenCompare?: () => void;
 }
 
 type RoleFilter = 'ALL' | 'BAT' | 'WK' | 'ALLR' | 'BOWL';
@@ -36,7 +37,7 @@ function getRoleAccent(shortRole: string): string {
   }
 }
 
-export function SquadsView({ snapshot, onSelectPlayer }: SquadsViewProps) {
+export function SquadsView({ snapshot, onSelectPlayer, onOpenCompare }: SquadsViewProps) {
   const { match, players } = snapshot;
   const [selectedTeam, setSelectedTeam] = useState<'both' | 'teamA' | 'teamB'>('both');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL');
@@ -91,6 +92,16 @@ export function SquadsView({ snapshot, onSelectPlayer }: SquadsViewProps) {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter squad by team">
+          {onOpenCompare && (
+            <button
+              type="button"
+              onClick={onOpenCompare}
+              className="mr-1 inline-flex min-h-[34px] items-center gap-1.5 rounded-lg border border-lime-400/45 bg-lime-400/12 px-3 py-1 text-xs font-semibold text-lime-300 transition-colors hover:bg-lime-400/20 whitespace-nowrap"
+            >
+              <GitCompareArrows className="h-3.5 w-3.5" aria-hidden="true" />
+              Compare Players
+            </button>
+          )}
           {[
             { key: 'both' as const, label: 'Both Teams', activeClass: 'border-white/30 bg-white/10 text-white' },
             { key: 'teamA' as const, label: match.teamAShort, activeClass: 'border-sky-400 bg-sky-400/15 text-sky-200' },
